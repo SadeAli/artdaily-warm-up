@@ -489,7 +489,15 @@
   /* ---- round state ---- */
   var round = 0, setIdx = 0, setScores = [], state = 'idle';
   var strokes = [], cur = null, activePtr = null, activeType = '', dist = 0;
-  var deadline = 0, rafId = 0, revealTimer = null, reveal = null;
+  var deadline = 0, rafId = 0, revealTimer = null, reveal = null, revealAt = 0;
+  /* A tap on the sheet skips the reveal — but this is a 25-second fast
+     scribbling drill, so the clock almost always runs out MID-SCRIBBLE and
+     the very next contact is the hand carrying on, not a request to skip.
+     Without a guard that contact ate the reveal — the only place the set's
+     ink, its score split and its marked-up loops are ever shown. Contacts
+     inside this window are swallowed; "next set ›" and the keyboard are
+     deliberate presses and skip at once. */
+  var SKIP_GUARD_MS = 500;
   var roundDone = true, ringAnnounced = false, clockStartedByTouch = false;
   /* the round's reported result, banked the moment the third set is scored —
      finishRound() is presentation only (see finishSet) */
@@ -856,8 +864,10 @@
   canvas.addEventListener('pointerdown', function (ev) {
     notePen(ev);
     if (state === 'reveal') {
-      /* tap-to-continue — a press during a reveal is never lost */
+      /* tap-to-continue, but not the scribble that was already in flight
+         when the clock ran out (see SKIP_GUARD_MS) */
       ev.preventDefault();
+      if (Date.now() - revealAt < SKIP_GUARD_MS) return;
       clearTimeout(revealTimer);
       nextStep();
       return;
@@ -949,6 +959,7 @@
     setScores.push(res.score);
     reveal = res;
     state = 'reveal';
+    revealAt = Date.now();
     if (setScores.length >= SETS && !roundResult) {
       /* The round is complete NOW — report before the reveal plays out, so
          "new round" (or the embed player closing the tab) during that 2.8s
