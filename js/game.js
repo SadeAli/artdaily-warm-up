@@ -297,6 +297,20 @@
     return Math.max(0, Math.min(100, s));
   }
 
+  /* The same 60/40 split setScore() uses, broken back out so the reveal
+     can say where the points went. Without it a set that scribbled a
+     third of the ring and nailed the shape read exactly like one that
+     filled the ring and missed it — same number, opposite lesson. */
+  function scoreSplit(distance, targetDistance, quality) {
+    var covered = targetDistance > 0 ? clamp01(distance / targetDistance) : 0;
+    return { moved: Math.round(60 * covered), shape: Math.round(40 * clamp01(quality)) };
+  }
+
+  function splitWords(split) {
+    return split.moved + ' of 60 for keeping the arm moving, ' +
+      split.shape + ' of 40 for the shape';
+  }
+
   /* The shape check is only worth anything once the arm has actually
      moved. Without this, a thumb tremble in one spot draws a few dozen
      accidental self-crossings and collects the full 40 quality points
@@ -945,7 +959,8 @@
       hudBest.textContent = roundResult.best === null ? '–' : String(roundResult.best);
     }
     hint.textContent = setLabel() + ' done · ' + inkPhrase(dist) + ' · ' + warmLine(res) +
-      ' · ' + Math.round(res.score) + '/100.';
+      ' · ' + Math.round(res.score) + '/100 — ' +
+      splitWords(scoreSplit(dist, targetDistance, res.quality)) + '.';
     updateNextBtn();
     draw();
     clearTimeout(revealTimer);
