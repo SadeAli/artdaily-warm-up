@@ -9,7 +9,9 @@
    laptop trackpad should be able to pass on their first try — so:
      · the whole canvas is live. There is no start dot to miss, no
        target to acquire, and no press is ever refused or swallowed
-       (the press that starts a set is also the first mark of it).
+       (the press that starts a set is also the first mark of it) —
+       the one exception is the palm guard below, which exists so the
+       pen's marks are the ones that get drawn.
      · strokes are multi-segment BY DESIGN. A trackpad cannot pull a
        long line in one contact; lift as often as you like and every
        stroke in the set is accumulated.
@@ -435,9 +437,9 @@
 
   /* ---- round state ---- */
   var round = 0, setIdx = 0, setScores = [], state = 'idle';
-  var strokes = [], cur = null, activePtr = null, dist = 0;
+  var strokes = [], cur = null, activePtr = null, activeType = '', dist = 0;
   var deadline = 0, rafId = 0, revealTimer = null, reveal = null;
-  var roundDone = true, ringAnnounced = false;
+  var roundDone = true, ringAnnounced = false, clockStartedByTouch = false;
 
   function def() { return SET_DEFS[setIdx] || SET_DEFS[0]; }
   function setLabel() { return 'set ' + (setIdx + 1) + ' of ' + SETS; }
@@ -450,6 +452,11 @@
     var label, disabled = false;
     if (state === 'reveal') label = setIdx + 1 >= SETS ? 'finish ✓' : 'next set ›';
     else if (state === 'run') label = 'done ✓';
+    /* A set that never gets a mark never starts its clock, so it must
+       still be skippable — otherwise a player who has done set 1 and
+       stops has no way to bank the round at all, and "new round" would
+       throw the sets already played away. */
+    else if (state === 'ready') label = 'skip set ›';
     else { label = 'done ✓'; disabled = true; }
     btnNext.textContent = label;
     btnNext.disabled = disabled;
@@ -459,6 +466,8 @@
     strokes = [];
     cur = null;
     activePtr = null;
+    activeType = '';
+    clockStartedByTouch = false;
     dist = 0;
     reveal = null;
     ringAnnounced = false;
@@ -770,9 +779,23 @@
     }
     cur = null;
     activePtr = null;
+    activeType = '';
+  }
+
+  /* Palm rejection. A pointerId guard on its own only ever rejects the
+     SECOND contact — on a tablet the heel of the hand lands FIRST, so it
+     was the nib being ignored for as long as the palm rested. A pen now
+     takes the stroke off a touch that already owns it (and the palm's
+     drift is thrown away rather than inked), and a touch is inert for a
+     beat after the pen last spoke. */
+  var lastPenAt = -Infinity, PEN_LOCK_MS = 700;
+  function notePen(ev) { if (ev.pointerType === 'pen') lastPenAt = Date.now(); }
+  function penShadowed(ev) {
+    return ev.pointerType === 'touch' && Date.now() - lastPenAt < PEN_LOCK_MS;
   }
 
   canvas.addEventListener('pointerdown', function (ev) {
+    notePen(ev);
     if (state === 'reveal') {
       /* tap-to-continue — a press during a reveal is never lost */
       ev.preventDefault();
@@ -781,24 +804,43 @@
       return;
     }
     if (state !== 'ready' && state !== 'run') return;
-    if (activePtr !== null) return;   /* one hand at a time; palms ignored */
+    if (penShadowed(ev)) return;
+    if (activePtr !== null) {
+      /* one hand at a time — but only a pen may take a stroke off a
+         contact already in flight */
+      if (ev.pointerType !== 'pen' || activeType === 'pen') return;
+      if (cur) dist = Math.max(0, dist - polyDistance(cur));
+      try { canvas.releasePointerCapture(activePtr); } catch (e) {}
+      cur = null;
+      activePtr = null;
+      activeType = '';
+      /* the palm was also what started the 25 s clock, before the player
+         had drawn anything — give the set back */
+      if (clockStartedByTouch && !strokes.length) {
+        deadline = Date.now() + SET_MS;
+        clockStartedByTouch = false;
+      }
+    }
     ev.preventDefault();
     if (state === 'ready') {
       /* the press that starts the set is also its first mark — nothing
          is swallowed to "start" the drill */
       state = 'run';
       deadline = Date.now() + SET_MS;
+      clockStartedByTouch = ev.pointerType !== 'pen';
       hint.textContent = setLabel() + ' · ' + def().verb + '. lift as often as you like — every stroke counts.';
       updateNextBtn();
       startLoop();
     }
     activePtr = ev.pointerId;
+    activeType = ev.pointerType || '';
     cur = [pointerPos(ev)];
     try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
     draw();
   });
 
   canvas.addEventListener('pointermove', function (ev) {
+    notePen(ev);
     if (state !== 'run' || ev.pointerId !== activePtr || !cur) return;
     ev.preventDefault();
     /* coalesced events: full-fidelity sampling of fast scribbles */
@@ -832,7 +874,9 @@
 
   /* ---- set end → reveal ---- */
   function finishSet() {
-    if (state !== 'run') return;   /* a set that never started cannot end */
+    /* 'ready' counts too: an unmarked set banks as 0 ink / 0 points so the
+       round can always be completed — and therefore always reported. */
+    if (state !== 'run' && state !== 'ready') return;
     stopLoop();
     commitCur();
     var res = scoreSet(def().kind, strokes, dist, targetDistance, tuning());
@@ -884,6 +928,7 @@
     strokes = [];
     cur = null;
     activePtr = null;
+    activeType = '';
     updateNextBtn();
     draw();
     var res = ArtDaily.report(roundScore(setScores));
@@ -911,7 +956,7 @@
 
   btnNext.addEventListener('click', function () {
     if (state === 'reveal') { nextStep(); return; }
-    if (state === 'run') finishSet();
+    if (state === 'run' || state === 'ready') finishSet();
   });
 
   var btnHow = document.getElementById('btnHow');
