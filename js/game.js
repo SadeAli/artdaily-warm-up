@@ -61,6 +61,32 @@
     return isFinite(d) ? d : 0;
   }
 
+  /* The ground the set's ink actually covers, corner to corner. circles throws
+     away loops under minLoopR and sweeps needs a straight chord across a whole
+     window, so both already score a shiver at zero quality; eights counted
+     crossings at ANY scale, so a finger trembling inside a 3px box crossed its
+     own path hundreds of times and collected the full 40 shape points — the
+     same as honest lazy eights across the whole sheet. This is the floor the
+     other two kinds already have, spelled for eights. */
+  function inkSpan(strokes) {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, s, i, p, pts;
+    if (!strokes) return 0;
+    for (s = 0; s < strokes.length; s++) {
+      pts = strokes[s];
+      if (!pts) continue;
+      for (i = 0; i < pts.length; i++) {
+        p = pts[i];
+        if (!p || !isFinite(p.x) || !isFinite(p.y)) continue;
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+    if (!isFinite(minX) || !isFinite(minY)) return 0;
+    return Math.hypot(maxX - minX, maxY - minY);
+  }
+
   /* Even arc-length resampling: noise control before any angle maths,
      and the only way the O(n²) crossing count stays cheap. */
   function resample(pts, step) {
@@ -252,9 +278,12 @@
 
   /* Set 3 quality: the spec is literally "did the path cross itself" —
      needed scales with how many figures the distance implies and is
-     relaxed for the modes that draw smaller, tighter eights. */
-  function eightsQuality(crossings, needed) {
+     relaxed for the modes that draw smaller, tighter eights. A crossing only
+     counts once the ink has covered ground the size of a figure (inkSpan):
+     an eight has to be an eight of something. */
+  function eightsQuality(crossings, needed, span, minSpan) {
     if (!(needed > 0)) return 0;
+    if (minSpan > 0 && !(span >= minSpan)) return 0;
     return clamp01(crossings / needed);
   }
 
@@ -283,7 +312,7 @@
      the game builds from ArtDaily.ease() / ArtDaily.startRadius(). */
   function scoreSet(kind, strokes, distance, targetDistance, tune) {
     var out = { kind: kind, quality: 0, score: 0, detail: {} };
-    var loops, angles, cross, figures, needed;
+    var loops, angles, cross, figures, needed, span;
     if (kind === 'circles') {
       loops = detectLoops(strokes, tune.minLoopR);
       out.quality = circlesQuality(loops, tune.loopTol);
@@ -302,8 +331,12 @@
       /* "at least twice per figure", divided by the ease multiplier so
          a mouse is not asked for a pen's number of clean crossings. */
       needed = Math.max(2, Math.round(2 * figures / (tune.easeMul > 0 ? tune.easeMul : 1)));
-      out.quality = eightsQuality(cross.count, needed);
-      out.detail = { count: cross.count, needed: needed, points: cross.points };
+      span = inkSpan(strokes);
+      out.quality = eightsQuality(cross.count, needed, span, tune.minFigureSpan);
+      out.detail = {
+        count: cross.count, needed: needed, points: cross.points,
+        span: span, minSpan: tune.minFigureSpan,
+      };
     }
     out.quality = clamp01(out.quality) * qualityGate(distance, targetDistance);
     out.score = setScore(distance, targetDistance, out.quality);
@@ -432,6 +465,10 @@
       minLoopR: ArtDaily.startRadius(9),    /* smallest mark that counts as a loop */
       winLen: ArtDaily.startRadius(34),     /* arc length a sweep direction is read over */
       figureLen: boxDiag * 1.6,             /* one lazy eight, roughly */
+      /* the smallest ground an eight can cover and still be a figure: four
+         minimum loop radii across. Hardware-sized like everything else, so a
+         trackpad's small tight eights still count. */
+      minFigureSpan: ArtDaily.startRadius(36),
     };
   }
 
@@ -440,6 +477,9 @@
   var strokes = [], cur = null, activePtr = null, activeType = '', dist = 0;
   var deadline = 0, rafId = 0, revealTimer = null, reveal = null;
   var roundDone = true, ringAnnounced = false, clockStartedByTouch = false;
+  /* the round's reported result, banked the moment the third set is scored —
+     finishRound() is presentation only (see finishSet) */
+  var roundResult = null;
 
   function def() { return SET_DEFS[setIdx] || SET_DEFS[0]; }
   function setLabel() { return 'set ' + (setIdx + 1) + ' of ' + SETS; }
@@ -480,9 +520,14 @@
   function newRound() {
     clearTimeout(revealTimer);
     stopLoop();
+    /* A round whose third set is scored but still sitting on its reveal was
+       already banked at that score — close it out on screen (toast included)
+       before the reset, so an impatient press is never a silent loss. */
+    if (!roundDone && roundResult) finishRound();
     round += 1;
     setIdx = 0;
     setScores = [];
+    roundResult = null;
     roundDone = false;
     hudRound.textContent = String(round);
     hudScore.textContent = '–';
@@ -863,6 +908,13 @@
   canvas.addEventListener('pointercancel', endStroke);
   /* fallback if pointer capture failed and the release lands off-canvas */
   window.addEventListener('pointerup', endStroke);
+  window.addEventListener('pointercancel', endStroke);
+  /* iOS can drop the capture with NO pointerup and NO pointercancel. Without
+     this the contact never ends: activePtr stays set, the one-hand-at-a-time
+     guard refuses every later press, and the set runs its clock down on a dead
+     sheet. lostpointercapture always fires on the capturing element, and after
+     a normal pointerup it is a no-op (activePtr is already null). */
+  canvas.addEventListener('lostpointercapture', endStroke);
 
   canvas.addEventListener('keydown', function (ev) {
     if ((ev.key === 'Enter' || ev.key === ' ') && state === 'reveal') {
@@ -883,6 +935,15 @@
     setScores.push(res.score);
     reveal = res;
     state = 'reveal';
+    if (setScores.length >= SETS && !roundResult) {
+      /* The round is complete NOW — report before the reveal plays out, so
+         "new round" (or the embed player closing the tab) during that 2.8s
+         hold can never swallow three played sets. finishRound() is
+         presentation only; this is the single report site. */
+      roundResult = ArtDaily.report(roundScore(setScores));
+      hudScore.textContent = String(roundResult.score);
+      hudBest.textContent = roundResult.best === null ? '–' : String(roundResult.best);
+    }
     hint.textContent = setLabel() + ' done · ' + inkPhrase(dist) + ' · ' + warmLine(res) +
       ' · ' + Math.round(res.score) + '/100.';
     updateNextBtn();
@@ -903,6 +964,11 @@
       if (d.spread > 60) return 'your sweeps fanned right out — next time send them all down one diagonal';
       return 'your sweeps held to ±' + Math.round(d.spread) + '° of one another';
     }
+    /* crossings without any ground covered are a shiver, not a figure — say
+       the useful thing rather than "you crossed your own path 900 times" */
+    if (d.minSpan > 0 && d.span < d.minSpan) {
+      return 'that all happened in one spot — swing the eights right across the box';
+    }
     if (!d.count) return 'no crossings yet — let the loops overlap in the middle';
     return 'you crossed your own path ' + d.count + (d.count === 1 ? ' time' : ' times');
   }
@@ -918,8 +984,11 @@
     finishRound();
   }
 
+  /* Presentation only: finishSet() already reported the round the instant the
+     third set was scored, so every completed round reaches ArtDaily.report
+     exactly once — even if this never runs. */
   function finishRound() {
-    if (roundDone) return;   /* exactly one report per finished round */
+    if (roundDone) return;   /* the closing screen plays once */
     roundDone = true;
     stopLoop();
     clearTimeout(revealTimer);
@@ -931,7 +1000,8 @@
     activeType = '';
     updateNextBtn();
     draw();
-    var res = ArtDaily.report(roundScore(setScores));
+    var res = roundResult;
+    if (!res) return;
     hudScore.textContent = String(res.score);
     hudBest.textContent = res.best === null ? '–' : String(res.best);
     hint.textContent = 'arm’s warm — ' + res.score + '/100 across the three sets. ' +
