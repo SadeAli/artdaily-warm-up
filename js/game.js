@@ -391,9 +391,16 @@
     return isFinite(m) && m > 0 ? m : 0;
   }
 
+  /* Below half a centimetre the rounded number is 0, and "0 cm of ink" /
+     "that’s 0 centimetres of ink" is a sentence that reads as broken
+     rather than as small. It is reachable: pushSample only banks a
+     sample once it has moved MIN_STEP, so any set with a single short
+     drag lands between 2px and ~18px — a real, non-zero amount that
+     rounds to nothing. Say "under a centimetre" instead of a zero. */
   function inkAmount(px) {
     var m = inkMetres(px);
     if (m <= 0) return 'no ink yet';
+    if (m < 0.005) return 'under 1 cm of ink';
     if (m < 0.6) return Math.round(m * 100) + ' cm of ink';
     return (Math.round(m * 10) / 10) + ' m of ink';
   }
@@ -401,6 +408,7 @@
   function inkPhrase(px) {
     var m = inkMetres(px), v;
     if (m <= 0) return 'no ink this time';
+    if (m < 0.005) return 'that’s under a centimetre of ink';
     if (m < 0.6) {
       v = Math.round(m * 100);
       return 'that’s ' + v + ' centimetre' + (v === 1 ? '' : 's') + ' of ink';
@@ -553,6 +561,7 @@
 
   function newRound() {
     clearTimeout(revealTimer);
+    revealTimer = null;
     stopLoop();
     /* A round whose third set is scored but still sitting on its reveal was
        already banked at that score — close it out on screen (toast included)
@@ -881,6 +890,7 @@
       ev.preventDefault();
       if (Date.now() - revealAt < SKIP_GUARD_MS) return;
       clearTimeout(revealTimer);
+      revealTimer = null;
       nextStep();
       return;
     }
@@ -956,6 +966,7 @@
     if ((ev.key === 'Enter' || ev.key === ' ') && state === 'reveal') {
       ev.preventDefault();
       clearTimeout(revealTimer);
+      revealTimer = null;
       nextStep();
     }
   });
@@ -987,11 +998,19 @@
     updateNextBtn();
     draw();
     clearTimeout(revealTimer);
+    revealTimer = null;
     revealTimer = setTimeout(nextStep, REVEAL_MS);
   }
 
   function warmLine(res) {
     var d = res.detail;
+    /* A set that was skipped, or whose clock never started, has no drawing
+       to critique — and every branch below reads as a critique of one. The
+       eights branch was the worst of them: with no ink at all the span is 0
+       and minSpan is a positive eased radius, so `span < minSpan` fired and
+       an untouched sheet was told "that all happened in one spot — swing the
+       eights right across the box". Name the actual situation instead. */
+    if (!(dist > 0)) return 'the clock only starts on your first mark — press and scribble next time';
     if (res.kind === 'circles') {
       if (!d.loops.length) return 'no closed loops yet — make them bigger and sloppier';
       if (d.loops.length === 1) return 'one loop, circled';
@@ -1014,6 +1033,7 @@
   function nextStep() {
     if (state !== 'reveal') return;
     clearTimeout(revealTimer);
+    revealTimer = null;
     if (setIdx + 1 < SETS) {
       setIdx += 1;
       startSet();
@@ -1030,6 +1050,7 @@
     roundDone = true;
     stopLoop();
     clearTimeout(revealTimer);
+    revealTimer = null;
     state = 'idle';
     reveal = null;
     strokes = [];
@@ -1078,6 +1099,30 @@
   /* hardware swapped mid-session: the HUD chip is the SDK's, the
      tolerances are rebuilt per set, so this only needs a repaint */
   ArtDaily.onInput(function () { draw(); });
+
+  /* setTimeout keeps firing while the page is hidden, so a notification or
+     an app switch during the 2.8s reveal used to advance to the next set
+     behind the player's back — and the reveal is the only place the set's
+     score split, its ink total and its marked-up loops / sweep axis /
+     crossings are ever shown. Worse, it also STARTED the next set, whose
+     "ready" screen then sat there un-drawn. Park the beat while hidden and
+     hand it back in full.
+
+     Nothing can be lost by parking it: finishSet() reports a finished round
+     synchronously the moment the third set is scored, so this beat only
+     ever advances a SET or plays the closing screen. */
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      if (revealTimer !== null) { clearTimeout(revealTimer); revealTimer = null; }
+      return;
+    }
+    if (state === 'reveal' && revealTimer === null) {
+      /* the beat starts over, and so does the guard that stops the
+         returning contact from being read as "skip this" */
+      revealAt = Date.now();
+      revealTimer = setTimeout(nextStep, REVEAL_MS);
+    }
+  });
 
   /* Everything already drawn is in CSS pixels placed against the old
      canvas box, so a resize has to carry the ink across or the set the
