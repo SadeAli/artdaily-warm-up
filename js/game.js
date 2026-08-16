@@ -300,10 +300,22 @@
   /* The same 60/40 split setScore() uses, broken back out so the reveal
      can say where the points went. Without it a set that scribbled a
      third of the ring and nailed the shape read exactly like one that
-     filled the ring and missed it — same number, opposite lesson. */
+     filled the ring and missed it — same number, opposite lesson.
+
+     The two parts must ADD UP to the score printed beside them. Rounding
+     each half on its own does not: 30.5 + 20.5 is a 51 that reads
+     "31 of 60 … 21 of 40", and a player checking the arithmetic of their
+     own feedback finds it wrong (it disagreed on ~24% of the possible
+     covered/quality pairs). So the total is rounded ONCE, exactly as
+     setScore rounds it, and the shape half is whatever the moved half
+     leaves — which is within a point of 40·quality and, because
+     Math.round is monotonic in the shape term, always inside 0…40. */
   function scoreSplit(distance, targetDistance, quality) {
     var covered = targetDistance > 0 ? clamp01(distance / targetDistance) : 0;
-    return { moved: Math.round(60 * covered), shape: Math.round(40 * clamp01(quality)) };
+    var q = clamp01(quality);
+    var total = Math.round(60 * covered + 40 * q);
+    var moved = Math.round(60 * covered);
+    return { moved: moved, shape: Math.max(0, Math.min(40, total - moved)) };
   }
 
   function splitWords(split) {
